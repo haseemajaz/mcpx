@@ -45,6 +45,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Config validation now rejects `Proxy-Authorization` and
+  `Proxy-Authenticate` in `servers[].headers`. These are hop-by-hop
+  headers: http and sse backends dropped them silently, and openapi
+  backends sent them to the upstream API.
+
 - Policy argument rules no longer round numbers through float64. Integers
   above 2^53 used to alias (`equals: "9007199254740992"` allowed
   `9007199254740993`) and 20-digit values lost digits. Numbers now compare by
@@ -325,11 +330,6 @@ install.
   `:80`) no longer counts as another host.
 
 ### Fixed
-
-- Config validation now rejects `Proxy-Authorization` and
-  `Proxy-Authenticate` in `servers[].headers`. Go's reverse proxy strips
-  these hop-by-hop headers before forwarding, so they loaded fine but
-  never reached the backend.
 
 - `mcpx scan` handles SIGTERM like Ctrl-C: it starts no further servers,
   stops the stdio server processes it started directly, and exits 130
