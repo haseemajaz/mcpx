@@ -1124,6 +1124,7 @@ var reservedHeaders = map[string]bool{
 	"Host": true, "Content-Length": true, "Transfer-Encoding": true,
 	"Connection": true, "Keep-Alive": true, "Te": true, "Trailer": true,
 	"Upgrade": true, "Proxy-Connection": true,
+	"Proxy-Authorization": true, "Proxy-Authenticate": true,
 }
 
 // validateHeaders checks injected header names are valid HTTP tokens, not
