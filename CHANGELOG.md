@@ -146,6 +146,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Config validation now rejects `Proxy-Authorization` and
+  `Proxy-Authenticate` in `servers[].headers`. Go's reverse proxy strips
+  these hop-by-hop headers before forwarding, so they loaded fine but
+  never reached the backend.
+
 - `mcpx scan` handles SIGTERM like Ctrl-C: it starts no further servers,
   stops the stdio server processes it started directly, and exits 130
   ("interrupted", for SIGTERM too). A second signal exits immediately.
