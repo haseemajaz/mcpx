@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,6 +47,7 @@ type Gateway struct {
 	rules    cacheRules       // per-server, per-tool cache TTLs (empty when caching is off)
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
+	limits   config.Limits    // size caps on backend replies
 	mux      *http.ServeMux
 
 	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
@@ -97,6 +99,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		mux:      http.NewServeMux(),
 	}
 	g.inspectTimeout = defaultToolsListTimeout
+	g.limits = cfg.EffectiveLimits()
 	if cfg.Inspection != nil {
 		g.filter = cfg.Inspection.FilterToolsList
 		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
@@ -107,6 +110,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
 	}
 	g.inspect = g.filter || (ts != nil && ts.Enabled())
+	if cfg.Limits != nil && cfg.Limits.MaxToolsPerServer > 0 && !g.inspect {
+		slog.Warn("limits.max_tools_per_server is set but not enforced: it needs inspection.tool_integrity or inspection.filter_tools_list, because the gateway only parses tools/list replies then")
+	}
 
 	for _, sc := range cfg.Servers {
 		switch sc.Transport {
@@ -168,6 +174,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					req.Header.Set(k, v)
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
+				if !g.inspect {
+					// Let Go's transport negotiate gzip and decode it, so
+					// the size limits count decoded bytes (limitResponse).
+					req.Header.Del("Accept-Encoding")
+				}
 				if g.inspect {
 					// Explicit identity: with the header unset, Go's transport
 					// asks for gzip and decodes it with no size limit.
@@ -177,17 +188,20 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					}
 				}
 			}
-			// ModifyResponse also feeds the circuit breaker (5xx = failure),
-			// so it is installed whenever inspection or breaking is on.
-			if g.inspect || g.breakers.Enabled() {
-				p.ModifyResponse = g.modifyResponse
-			}
+			// ModifyResponse feeds the circuit breaker (5xx = failure),
+			// inspects tools/list and applies the size limits.
+			p.ModifyResponse = g.modifyResponse
 			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
 			}
-			client := sm.Ensure(sc.Name, stdio.FromServerConfig(sc))
+			scfg := stdio.FromServerConfig(sc)
+			scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxResponseBytes), "limits.max_response_bytes"
+			if g.limits.MaxToolsListBytes > g.limits.MaxResponseBytes {
+				scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxToolsListBytes), "limits.max_tools_list_bytes"
+			}
+			client := sm.Ensure(sc.Name, scfg)
 			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
 		}
 	}
@@ -255,7 +269,14 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		httperr.Write(w, http.StatusNotFound, httperr.CodeUnknownServer, "unknown server: "+sn)
 		return
 	}
-	body, err := io.ReadAll(r.Body)
+	// LimitRequestBody has normally read and bounded the body already (so the
+	// rate limiter in front never sees an unbounded one); this keeps the
+	// gateway safe when it is used without that middleware.
+	body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
+	if tooBig {
+		g.refuseTooLarge(w, r, sn, start)
+		return
+	}
 	if err != nil {
 		httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request body")
 		return
@@ -263,31 +284,19 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	client := auth.ClientFrom(r.Context())
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
-	if g.inspect {
-		if reason, code := ambiguousRequest(body); reason != "" {
-			entry.Allowed = false
-			entry.Reason = reason
-			entry.StatusCode = http.StatusBadRequest
-			entry.DurationMs = time.Since(start).Milliseconds()
-			g.audit.Log(entry)
-			writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
-			return
-		}
-	}
-	mreq, _ := mcp.ParseRequest(body)
-	// Policy reads tools/call params with Go's decoder, which matches keys
-	// case-insensitively and keeps the last duplicate; a backend may not.
-	// Refuse a call whose name or arguments are ambiguous, with or without
-	// inspection. Only the params keys are checked here; ambiguity in the
-	// top-level keys with inspection off is tracked in #50.
-	if mreq != nil && mreq.Method == mcp.MethodToolsCall && ambiguousToolCallParams(mreq.Params) {
-		entry.Method = mreq.Method
+	// reject answers 400 with a JSON-RPC error and an audit entry.
+	reject := func(method, reason string, code int) {
+		entry.Method = method
 		entry.Allowed = false
-		entry.Reason = "tools/call params have duplicate or case-variant keys"
+		entry.Reason = reason
 		entry.StatusCode = http.StatusBadRequest
 		entry.DurationMs = time.Since(start).Milliseconds()
 		g.audit.Log(entry)
-		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), -32602, entry.Reason)
+		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
+	}
+	mreq, rej := screen(body, g.policy.Configured(sn, client), g.inspect)
+	if rej != nil {
+		reject(rej.method, rej.reason, rej.rpcCode)
 		return
 	}
 	var toolCall *mcp.ToolCallParams
@@ -357,16 +366,13 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.serveStdio(w, r, b, mreq, body, entry, start, cop)
 		return
 	}
-	var info *reqInfo
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	if g.inspect || g.breakers.Enabled() {
-		info = &reqInfo{server: sn, client: client}
-		if mreq != nil {
-			info.method, info.id = mreq.Method, mcp.RawID(body)
-		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
+	info := &reqInfo{server: sn, client: client}
+	if mreq != nil {
+		info.method, info.id = mreq.Method, mcp.RawID(body)
 	}
+	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	entry.Allowed = true
 	r.URL.Path = "/"
 	if len(parts) > 1 {
@@ -391,6 +397,23 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(CacheHeader, "miss")
 	}
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	// Write the audit entry even when the proxy aborts the request because a
+	// reply grew past a limit mid-stream (ReverseProxy panics with
+	// http.ErrAbortHandler to cut the client connection).
+	defer func() {
+		rec := recover()
+		proxySpan.End()
+		entry.DurationMs = time.Since(start).Milliseconds()
+		entry.StatusCode = sw.status
+		if info.blockReason != "" {
+			entry.Allowed = false
+			entry.Reason = info.blockReason
+		}
+		g.audit.Log(entry)
+		if rec != nil {
+			panic(rec)
+		}
+	}()
 	if cop != nil && cop.lead {
 		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes())
 		b.Proxy.ServeHTTP(cw, r)
@@ -399,15 +422,57 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
 	}
-	proxySpan.End()
-	entry.DurationMs = time.Since(start).Milliseconds()
-	entry.StatusCode = sw.status
-	if info != nil && info.blockReason != "" {
-		entry.Allowed = false
-		entry.Reason = info.blockReason
-	}
-	g.audit.Log(entry)
 }
+
+// rejection is a request refused with HTTP 400 before policy evaluates it.
+type rejection struct {
+	method  string // the request's method, or "" when it was not read
+	reason  string // human-readable
+	code    policy.Code
+	rpcCode int // JSON-RPC error code
+}
+
+// screen applies the fail-closed parsing rules to a request body. With
+// inspection on, every request is parsed strictly. With a policy but no
+// inspection, the checks that decide what policy sees are applied
+// (policyAmbiguousRequest). Policy must never read a request differently
+// from the backend, or fail to read it and allow it (#50). With neither, the
+// gateway makes no decision about content and forwards as before. It returns
+// the parsed request (nil when the body is not an MCP request) or why the
+// body is refused. The conformance vectors in testdata/conformance run
+// screen followed by policy.Engine.Evaluate.
+func screen(body []byte, policyOn, inspect bool) (*mcp.Request, *rejection) {
+	if inspect {
+		if reason, code, rpc := ambiguousRequest(body); reason != "" {
+			return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
+		}
+	} else if policyOn {
+		if reason, code, rpc := policyAmbiguousRequest(body); reason != "" {
+			return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
+		}
+	}
+	mreq, _ := mcp.ParseRequest(body)
+	if mreq != nil && mreq.Method == mcp.MethodToolsCall {
+		// Policy reads tools/call params with Go's decoder, which matches keys
+		// case-insensitively and keeps the last duplicate; a backend may not.
+		// Refuse ambiguous name/arguments keys with or without a policy.
+		if ambiguousToolCallParams(mreq.Params) {
+			return nil, &rejection{method: mreq.Method, reason: "duplicate or case-variant keys in tools/call params", code: policy.CodeAmbiguousParams, rpcCode: -32602}
+		}
+		if policyOn || inspect {
+			if reason := unusableToolCall(mreq); reason != "" {
+				return nil, &rejection{method: mreq.Method, reason: reason, code: policy.CodeInvalidToolCall, rpcCode: -32602}
+			}
+		}
+	}
+	return mreq, nil
+}
+
+// jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
+// anything more (bytes.TrimSpace also strips \v, \f, U+0085 and U+00A0) would
+// validate bytes that the later parse of the untrimmed body rejects, so the
+// request would skip policy while a lenient backend still reads it.
+const jsonSpace = " \t\r\n"
 
 // safeRPCID returns the request's id exactly as sent when it is a string, a
 // number the gateway accepts as an id, or null, and nil (null) otherwise, so a
@@ -426,6 +491,8 @@ func safeRPCID(body []byte) json.RawMessage {
 func validRequestID(raw []byte) bool {
 	switch {
 	case raw[0] == '"' || string(raw) == "null":
+		// null is accepted here only for safeRPCID, which echoes a null id in
+		// a rejection; screenMessage refuses a null id before it gets here.
 		return json.Valid(raw)
 	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
 		if _, err := strconv.ParseFloat(string(raw), 64); err != nil {
@@ -453,34 +520,69 @@ func ambiguousToolCallParams(params json.RawMessage) bool {
 }
 
 // ambiguousRequest returns why a request body is refused while inspection is
-// on, with the JSON-RPC error code to use, or "". Policy and inspection read
-// the body with Go's JSON decoder. A body Go rejects (or reads differently)
-// but a lenient backend accepts would skip them as "not MCP" or carry a call
-// the policy never saw, so every non-empty body must be exactly one
-// JSON-RPC message that parses strictly:
-//   - no BOM, no trailing data, valid UTF-8, no duplicate keys at any depth;
-//   - not a batch: MCP removed batching in the 2025-06-18 revision;
-//   - top-level jsonrpc, id, method and params keys match exactly (not "Method");
-//   - id is a string, a number that fits a float64, or null/absent;
-//   - a request has a string method; a client response has result or error;
-//   - tools/call params parse.
-func ambiguousRequest(body []byte) (string, int) {
+// on, with the JSON-RPC error code to use, or "". It is the strict form of
+// screenMessage: every non-empty body must be exactly one JSON-RPC message.
+func ambiguousRequest(body []byte) (string, policy.Code, int) {
+	return screenMessage(body, true)
+}
+
+// policyAmbiguousRequest is the form of screenMessage applied when a policy is
+// configured and inspection is off. It returns why the body is refused, with
+// its reason code and the JSON-RPC error code, or "".
+//
+// It is deliberately narrower than ambiguousRequest in two ways, both of
+// which leave policy nothing to misread: a body with no method key at all
+// (an empty body, null, {}, a client response without result or error) is
+// passed through; duplicate keys are only refused at the top level here and in
+// tools/call params by screen (ambiguous_params), not elsewhere in the message.
+func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
+	return screenMessage(body, false)
+}
+
+// screenMessage decides whether body is a JSON-RPC message the gateway can
+// read exactly as a backend would. Policy and inspection read the body with
+// Go's JSON decoder. A body Go rejects (or reads differently) but a lenient
+// backend accepts would skip them as "not MCP" or carry a call the policy
+// never saw. The checks, and the reason code for each defect, are the same
+// whether or not inspection is on (#71); strict adds only the checks listed
+// below.
+//
+//   - no BOM, no trailing data, valid JSON, valid UTF-8, not a batch (MCP
+//     removed batching in the 2025-06-18 revision);
+//   - top-level jsonrpc, id, method and params keys match exactly;
+//   - id is a string or a number that validRequestID accepts; null is refused;
+//   - jsonrpc, method and the other typed fields decode, and a method key
+//     holds a valid method string (mcp.ValidMethod).
+//
+// strict also refuses a duplicate key at any depth, a body that is not an
+// object, and an object with no method, result or error. Without strict a
+// body with no method key passes, because it names nothing to run.
+func screenMessage(body []byte, strict bool) (string, policy.Code, int) {
 	const parseErr, invalid = -32700, -32600
 	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
-		return "request body starts with a byte order mark", parseErr
+		return "request body starts with a byte order mark", policy.CodeByteOrderMark, parseErr
 	}
-	t := bytes.TrimSpace(body)
+	t := bytes.Trim(body, jsonSpace)
 	if len(t) == 0 {
-		return "", 0
+		return "", "", 0
 	}
 	if t[0] == '[' {
-		return "JSON-RPC batch requests are not supported", invalid
+		return "JSON-RPC batch requests are not supported", policy.CodeBatchUnsupported, invalid
 	}
 	if !utf8.Valid(t) {
-		return "request body is not valid UTF-8", parseErr
+		return "request body is not valid UTF-8", policy.CodeInvalidUTF8, parseErr
+	}
+	if !json.Valid(t) {
+		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, parseErr
 	}
 	if t[0] != '{' {
-		return "request is not a JSON-RPC message object", invalid
+		// Valid JSON that is not an object. Without strict, null reads as no
+		// request and passes; a string, number or boolean cannot be decoded as
+		// one and is refused.
+		if strict || string(t) != "null" {
+			return "request is not a JSON-RPC message object", policy.CodeInvalidMessage, invalid
+		}
+		return "", "", 0
 	}
 	dec := json.NewDecoder(bytes.NewReader(t))
 	var msg struct {
@@ -490,35 +592,70 @@ func ambiguousRequest(body []byte) (string, int) {
 		Error  json.RawMessage `json:"error"`
 	}
 	if err := dec.Decode(&msg); err != nil {
-		return "request body is not valid JSON-RPC", parseErr
+		return "request body is not valid JSON-RPC", policy.CodeInvalidJSON, parseErr
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "request body has data after the JSON-RPC message", parseErr
+		return "request body has data after the JSON-RPC message", policy.CodeInvalidJSON, parseErr
 	}
-	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
-		return "request has duplicate or case-variant JSON-RPC keys", invalid
+	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "request has duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 	}
 	if id := bytes.TrimSpace(msg.ID); string(id) == "null" {
-		return "request id must not be null", invalid
+		return "request id must not be null", policy.CodeInvalidID, invalid
 	} else if len(id) > 0 && !validRequestID(id) {
-		return "request id must be a string, null, or a number of at most 64 characters that fits a float64", invalid
-	}
-	if len(msg.Method) == 0 {
-		if len(msg.Result) == 0 && len(msg.Error) == 0 {
-			return "message has no method, result or error", invalid
-		}
-		return "", 0
+		return "request id must be a string or a number of at most 64 characters that fits a float64", policy.CodeInvalidID, invalid
 	}
 	req, err := mcp.ParseRequest(t)
-	if err != nil || req == nil {
-		return "request method is not a non-empty string", invalid
+	if err != nil {
+		return "request is not a valid JSON-RPC message: " + err.Error(), policy.CodeInvalidMessage, invalid
 	}
-	if req.Method == mcp.MethodToolsCall {
-		if tc, err := mcp.ParseToolCall(req); err != nil || tc == nil {
-			return "tools/call params are not valid", -32602
+	if len(msg.Method) == 0 {
+		if strict && len(msg.Result) == 0 && len(msg.Error) == 0 {
+			return "message has no method, result or error", policy.CodeInvalidMessage, invalid
+		}
+	} else if !methodKeyIsString(t) {
+		// "method": null and "" read as no method, so the body would skip
+		// policy as "not MCP" while a lenient backend may read the key
+		// differently (#70).
+		return "request method is not a non-empty string without surrounding whitespace or control characters", policy.CodeInvalidMessage, invalid
+	}
+	if strict && mcp.CheckNoDuplicateKeys(t) != nil {
+		// A duplicate inside tools/call params is reported as such by screen
+		// (ambiguous_params), in both modes.
+		if req == nil || req.Method != mcp.MethodToolsCall || !ambiguousToolCallParams(req.Params) {
+			return "request has duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 		}
 	}
-	return "", 0
+	return "", "", 0
+}
+
+// methodKeyIsString reports whether the top-level object t either has no
+// "method" key or has one whose value is a readable method string (see
+// mcp.ValidMethod). It looks at the raw value: decoding into a string would
+// accept null as "". The checks before it have already judged the cases it
+// lets through: a body that is not an object or does not decode, and
+// duplicate or case-variant keys.
+func methodKeyIsString(t []byte) bool {
+	var msg struct {
+		Method json.RawMessage `json:"method"`
+	}
+	if json.Unmarshal(t, &msg) != nil || len(msg.Method) == 0 {
+		return true
+	}
+	var m string
+	return msg.Method[0] == '"' && json.Unmarshal(msg.Method, &m) == nil && mcp.ValidMethod(m)
+}
+
+// unusableToolCall returns why a tools/call cannot be evaluated, or "": params
+// that do not parse (missing, wrong type, arguments not an object, name not a
+// string) or an empty name. arguments null or absent is fine. Argument keys
+// that differ only in case are policy's concern (policy.checkArgKeys).
+func unusableToolCall(req *mcp.Request) string {
+	tc, err := mcp.ParseToolCall(req)
+	if err != nil || tc == nil || tc.Name == "" {
+		return "tools/call params are not valid"
+	}
+	return ""
 }
 
 // serveStdio bridges one HTTP request onto a stdio backend. Auth, rate
@@ -558,9 +695,26 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 	respBody, err := b.Stdio.Call(r.Context(), body)
 	proxySpan.End()
 	if err != nil {
+		if errors.Is(err, stdio.ErrReplyTooLarge) {
+			entry.Allowed = false
+			entry.Reason = err.Error()
+		}
 		g.recordBackendFailure(b.Name)
 		finish(http.StatusBadGateway)
 		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "upstream error: "+err.Error())
+		return
+	}
+	limit, name := g.limits.MaxResponseBytes, "limits.max_response_bytes"
+	if mreq.Method == mcp.MethodToolsList {
+		limit, name = g.limits.MaxToolsListBytes, "limits.max_tools_list_bytes"
+	}
+	if int64(len(respBody)) > limit {
+		reason := fmt.Sprintf("%s reply of %d bytes is over %s (%d)", mreq.Method, len(respBody), name, limit)
+		g.recordBackendFailure(b.Name)
+		entry.Allowed = false
+		entry.Reason = "reply blocked: " + reason
+		finish(http.StatusBadGateway)
+		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "reply blocked: "+reason)
 		return
 	}
 	if br := g.breakers.Get(b.Name); br != nil {
@@ -600,9 +754,16 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 // All other responses pass through untouched.
 func (g *Gateway) modifyResponse(resp *http.Response) error {
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	inspecting := g.inspect && info != nil && info.method == mcp.MethodToolsList
+	// A reply over a size limit is refused before the breaker is fed, so it
+	// counts as a failure (the 502 it becomes is >= 500).
+	var limitErr error
+	if info != nil && !inspecting {
+		limitErr = g.limitResponse(resp, info)
+	}
 	// Feed the circuit breaker: a 5xx counts as a backend failure, anything
 	// else proves the backend alive.
-	if info != nil {
+	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
 			if resp.StatusCode >= http.StatusInternalServerError {
 				g.recordBackendFailure(info.server)
@@ -612,7 +773,10 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	if g.inspect && info != nil && info.method == mcp.MethodToolsList {
+	if limitErr != nil || info == nil {
+		return limitErr
+	}
+	if inspecting {
 		return g.inspectToolsListResponse(resp, info)
 	}
 	return nil

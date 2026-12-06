@@ -6,6 +6,143 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `limits.max_request_bytes` caps one client request body. A body over the
+  limit is refused with `413`, a JSON-RPC error and the new reason code
+  `request_too_large`, and is audit-logged; an oversized body is never
+  forwarded, even in part. It applies on every transport, with policy and
+  inspection on or off. It runs after the global rate limiter (a throttled
+  request is refused without reading its body, and an oversized one costs a
+  token) and before the per-tool limiter. Exactly
+  the limit is allowed. Same rules as the other limits: `0` or unset means
+  the default, negative or above 1 GiB is a config error (#78).
+
+### Changed
+
+- **Behaviour change:** client request bodies are now capped at 4 MiB by
+  default (`limits.max_request_bytes`). Before, the gateway buffered a body of
+  any size. A client that sends more, such as base64 files in tool arguments,
+  now gets `413` until the limit is raised (#78).
+- A policy without inspection now reads a request body the way inspection
+  does, with the same reason code for the same defect (#71). Newly refused
+  with a policy and inspection off: a `null`, boolean, object or array `id`,
+  a number `id` longer than 64 characters or with an exponent outside
+  -400..400 (reason code `invalid_id`; `1e999` used to be `invalid_message`),
+  and a `jsonrpc` that is not a string. A byte order mark is now
+  `byte_order_mark` instead of `invalid_json`. With inspection on, a
+  duplicate key inside `tools/call` params is now `ambiguous_params` (-32602)
+  instead of `ambiguous_keys`, and unusable `tools/call` params are reported
+  with the call's method in the audit entry. Client responses with a valid id
+  keep working. With inspection on, a client response whose `jsonrpc` is not
+  a string is now refused too. A client response with `"id": null` is now
+  refused in policy-only mode as well: JSON-RPC 2.0 allows a null id only in
+  an error reply to an unparseable request, and server-to-client requests
+  always carry an id. When several defects are present, the reason code can
+  change: id checks now come before duplicate keys. With inspection on, a body that is not valid JSON and does not start with `{` (such as `foo` or one framed by a vertical tab) is now `invalid_json` (-32700) instead of `invalid_message`. A body with no `method` key still passes through when only a
+  policy is on, and duplicate keys outside the top level and `tools/call`
+  params are still only refused with inspection on.
+
+### Fixed
+
+- Policy argument rules no longer round numbers through float64. Integers
+  above 2^53 used to alias (`equals: "9007199254740992"` allowed
+  `9007199254740993`) and 20-digit values lost digits. Numbers now compare by
+  their exact decimal text, with exponents expanded the same way as before
+  (`1e2` is `100`). A rule on a non-zero number whose scientific exponent is
+  outside -400..400, or whose exponent text has more than 4 digits after
+  leading zeros, is denied with the new reason code `arg_number_unsupported`;
+  zero is always `0` or `-0`. A tool call with a number that overflows
+  float64 (such as `1e999`) in an argument that has no rule used to be refused
+  as `invalid_tool_call` (400) and is now forwarded. Cache keys use the exact
+  number text, so `1`, `1.0` and `1e0` no longer share a cached reply, and two
+  different large integers never do (#69).
+- Policy without inspection no longer forwards a body whose `method` is
+  `null` or an empty string. Such a body was read as "not an MCP request" and
+  skipped policy; it is now refused with 400 `invalid_message`, as it already
+  was with inspection on (#70). Bodies with no `method` key at all (`{}`,
+  `null`, empty) are still passed through. A client response body that also
+  carries `"method": null` or `""` is refused the same way; responses are
+  otherwise not judged. A method string with leading or trailing whitespace
+  or a control character (U+0000 to U+001F, U+007F), such as `"tools/call "`,
+  is refused the same way whenever a policy or inspection is on, since a
+  backend that trims it could run a method the gateway never saw.
+
+## [0.3.0] - 2026-12-05
+
+This release adds a GitHub Action that runs `mcpx scan` in CI and shows
+findings in code scanning, with line numbers and help links on each result.
+Policy now fails closed and has global size limits. Release archives are
+signed and ship with SBOMs and build provenance, so you can verify what you
+install.
+
+### Added
+
+- GitHub Action for `mcpx scan` (`uses: rohitgollarahalli/mcpx@<tag>`, root
+  `action.yml`). It installs a pinned, checksum-verified release (or builds
+  from source), scans the given configs, uploads SARIF to code scanning with
+  `github/codeql-action/upload-sarif` (pinned to a commit), and fails the job
+  at `fail-on`. README has a new "Scan your MCP configs in CI" section.
+- `mcpx scan --format sarif`: results point at the line of the server entry
+  in JSON/JSONC client configs, use repo-relative URIs, and every rule has a
+  `helpUri` and help text. New `docs/scan-rules.md` explains each rule.
+  `--format json` findings gain a `line` field when known. In SARIF, a rule's
+  `shortDescription` is now its name and the one-line summary moved to
+  `fullDescription`. The line is left out when it is ambiguous (a server name
+  defined twice in one file).
+
+### Repository
+
+- The README hero is now a short terminal recording of `mcpx scan` against the
+  demo poisoned servers ([#64](https://github.com/rohitgollarahalli/mcpx/issues/64)).
+  `docs/images/render-demo.py` regenerates it from the real scan output.
+- Contributor and security hardening ([#52](https://github.com/rohitgollarahalli/mcpx/issues/52)):
+  written coding and security standards in CONTRIBUTING, a supported-versions
+  table, response times and verification steps in SECURITY, a security
+  section in the PR template, gosec in golangci-lint, OpenSSF
+  Scorecard, gitleaks, Dependency Review, fuzz targets for the JSON-RPC
+  parsers, and a Makefile that runs the same checks locally. Releases made
+  after this also carry an SPDX SBOM per archive, a keyless cosign
+  signature on `checksums.txt` and a build provenance attestation.
+
+### Added
+
+- Policy conformance vectors ([#58](https://github.com/rohitgollarahalli/mcpx/issues/58)):
+  `testdata/conformance` holds language-neutral YAML test cases (a policy, the
+  exact request bytes and the expected decision) that future Rust and Python
+  add-ons must pass, and a Go test runs every one in CI. Policy denials now
+  carry a stable reason code (`policy.Result.Code`: `tool_denied`,
+  `read_only`, `arg_rule_violated`, ...) and the gateway's fail-closed
+  refusals have codes too (`batch_unsupported`, `invalid_utf8`, ...). The
+  human-readable messages and the gateway's behaviour are unchanged.
+- A `limits:` block in `mcpx.yaml` caps what a backend can send:
+  `max_tools_list_bytes` (16 MiB), `max_tools_per_server` (10000),
+  `max_response_bytes` (64 MiB) and `max_sse_event_bytes` (16 MiB). Applied to
+  HTTP and stdio backends and to `mcpx scan`. A breach returns a JSON-RPC
+  error naming the limit (or cuts the connection when the reply is already
+  streaming) and writes an audit entry, and counts as a failure for the
+  circuit breaker. Negative values and values above 1 GiB are config errors.
+  `max_tools_per_server` only applies when inspection is on (a warning is
+  logged at startup otherwise). `mcpx scan` uses the defaults; they cannot be
+  configured for it.
+
+### Changed
+
+- Replies from HTTP backends are now capped at 64 MiB (`limits.max_response_bytes`)
+  and tools/list replies at 16 MiB even when inspection is off; before, only
+  inspected `tools/list` replies had a cap. Sizes count decoded bytes: the
+  client's `Accept-Encoding` is no longer forwarded to HTTP backends (the
+  gateway negotiates gzip itself), and a reply with an unrequested
+  `Content-Encoding` is refused. The stdio line cap is now
+  max(`max_response_bytes`, `max_tools_list_bytes`), 64 MiB by default (it was
+  16 MiB).
+
+### Fixed
+
+- A stdio backend that sent a line over the size limit was left running with
+  its stream unread, so waiting calls hung until their timeout. The backend
+  is now stopped and the calls fail at once.
+
 ### Security
 
 - With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
@@ -64,17 +201,60 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     could not parse skipped policy and inspection.
   - `tools/call` params whose `name` or `arguments` key is duplicated or
     differs only in case, or that have duplicate keys at any depth, get
-    `400`, with or without inspection. This check covers the params keys
-    only; ambiguity in the top-level keys with inspection off is tracked in
-    #50.
+    `400`, with or without inspection. Top-level key ambiguity with
+    inspection off is covered by the policy entry below.
   - Rejections echo the request id when it can be read safely, and use
     `null` otherwise.
   - The audit log's `status_code` now records the status the client got
     (previously it was set to 200 for proxied requests and not written by the
     text logger).
 
-  With inspection off, nothing changes except the always-on `tools/call`
-  params check above and the audit `status_code`. Fixes #41.
+  With inspection off and no policy, nothing changes except the always-on
+  `tools/call` params check above and the audit `status_code`; with a policy
+  set, see the next entry. Fixes #41.
+
+- Policy now fails closed when it cannot read a request, with inspection on
+  or off. Before, a `tools/call` that policy could not parse (for example
+  `arguments` as an array or string) was allowed, so `deny_tools`,
+  `allow_tools` and argument rules never ran, and ambiguous top-level keys
+  were only checked with inspection on. Which check applies when:
+  - **A policy applies to the server or the calling client** (`read_only`,
+    `allow_tools`, `deny_tools` or `tool_rules` set; an empty `policy: {}`
+    does not count), inspection on or off. These get `400` with a JSON-RPC
+    error before policy runs:
+    - a `tools/call` whose params do not parse (missing or non-object
+      params, `name` not a string or empty, `arguments` not an object;
+      `arguments` `null` or absent still works);
+    - a body that is not one JSON-RPC message Go can read: a batch array,
+      invalid UTF-8, a byte order mark, trailing data, invalid JSON, `jsonrpc`
+      or `method` of the wrong type, an `id` that overflows a float64
+      such as `1e999`, or whitespace other than space, tab, CR and LF around
+      the message (`\f`, `\v`, NBSP, NEL);
+    - top-level `jsonrpc`, `id`, `method` or `params` keys that are duplicated
+      or differ only in case (`Params`).
+    Compatibility: requests that fail to parse used to be forwarded and now
+    get `400` when a policy is set. Duplicate keys elsewhere in the body (a
+    client response, `initialize`, notifications) are still allowed with
+    inspection off.
+  - **Always, with or without a policy:** a `tools/call` whose params have a
+    `name` or `arguments` key that is duplicated or differs only in case, or
+    any duplicate key at any depth inside params (added in the strict-parsing
+    change, #41).
+  - **Inspection on:** the strict whole-body checks of #41 apply as before
+    (any duplicate key at any depth, null ids, and so on).
+  - **Policy engine, for tools that have `tool_rules`:** an argument whose
+    name equals a rule's argument name only when case is ignored (`Path` for
+    `path`, also the Kelvin sign and long s), and two arguments that collide
+    when case is ignored, are denied (`403`), because a backend that matches
+    keys case-insensitively would read a different value than the rule
+    checked. Tools without rules are unaffected, so `id` and `ID` both work.
+  - When a policy applies, the engine also denies a `tools/call` it cannot
+    parse or that has an empty tool name. An empty `policy: {}` allows both,
+    as before.
+  - **No policy and no inspection:** nothing changes beyond the always-on
+    params check. The gateway makes no decision about content there, so it
+    forwards requests as before.
+  Fixes #50.
 
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is
@@ -311,5 +491,6 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0

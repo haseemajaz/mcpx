@@ -1,0 +1,544 @@
+# Conformance vectors: failclosed. See README.md for the format.
+cases:
+  - id: whitespace-nbsp-leading
+    description: "A leading U+00A0 is not JSON whitespace; the body is refused rather than trimmed into a valid message."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-nbsp-trailing
+    description: "A trailing U+00A0 is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}\u00a0"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-vertical-tab-leading
+    description: "A leading \\v (U+000B) is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\u000b{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-form-feed-leading
+    description: "A leading \\f (U+000C) is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\f{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-form-feed-trailing
+    description: "A trailing \\f is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}\f"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-next-line-leading
+    description: "A leading U+0085 is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\u0085{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-line-separator-leading
+    description: "A leading U+2028 is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\u2028{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-ideographic-space-trailing
+    description: "A trailing U+3000 is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}\u3000"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-nul-trailing
+    description: "A trailing NUL byte is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}\u0000"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-json-whitespace-allowed-then-denied
+    description: "Space, tab, CR and LF around the message are fine; the deny list then applies."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: " \t\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}} \t\r\n"}
+    expect: {decision: deny, code: tool_denied}
+  - id: whitespace-nbsp-bypass-attempt-allow-list
+    description: "The NBSP bypass is closed under an allow list too."
+    policy: {"allow_tools": ["ls"]}
+    request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"write_file\",\"arguments\":{}}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: whitespace-nbsp-empty-policy
+    description: "An empty policy examines nothing, so NBSP framing is passed through."
+    policy: {}
+    request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: allow}
+  - id: empty-body
+    description: "An empty body is not a request; there is nothing for policy to judge."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: ""}
+    expect: {decision: allow}
+  - id: whitespace-only-body
+    description: "A body of JSON whitespace only is not a request."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: " \n"}
+    expect: {decision: allow}
+  - id: trailing-data-second-message
+    description: "A second JSON value after the message is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: trailing-garbage
+    description: "Trailing non-JSON text is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}} x"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: truncated-json
+    description: "Truncated JSON is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: invalid-json-token
+    description: "Invalid JSON is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{'jsonrpc':'2.0'}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: top-level-string
+    description: "A JSON string is not a message and cannot be read as one."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "\"rm\""}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: top-level-number
+    description: "A JSON number is not a message."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "1"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: top-level-null
+    description: "JSON null is read as an empty message with no method and is passed through."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "null"}
+    expect: {decision: allow}
+  - id: empty-object
+    description: "An object with no method is not an MCP request and is passed through."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{}"}
+    expect: {decision: allow}
+  - id: jsonrpc-wrong-type
+    description: "A non-string jsonrpc value is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":2,\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-wrong-type-number
+    description: "A numeric method is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-wrong-type-array
+    description: "An array method is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":[\"tools/call\"],\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-overflow-float64
+    description: "An id that overflows float64 (1e999) is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: params-missing
+    description: "A tools/call with no params is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: params-null
+    description: "A tools/call with params null has no name and is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":null}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: params-string
+    description: "A string params is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":\"rm\"}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: params-array
+    description: "An array params is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":[\"rm\"]}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: arguments-array
+    description: "An arguments array is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":[\"x\"]}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: arguments-string
+    description: "An arguments string is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":\"x\"}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: name-number
+    description: "A numeric tool name is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":5}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: name-empty
+    description: "An empty tool name is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"\"}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: name-missing
+    description: "A missing tool name is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"arguments\":{}}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: arguments-null-allowed
+    description: "arguments: null is read as no arguments."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":null}}"}
+    expect: {decision: allow}
+  - id: arguments-absent-allowed
+    description: "A missing arguments key is read as no arguments."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
+    expect: {decision: allow}
+  - id: id-null
+    description: "A null id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-overflow
+    description: "An id that overflows float64 has its own code."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-65-digits
+    description: "An id longer than 64 characters is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":11111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-64-digits
+    description: "A 64-character id is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-exponent-401
+    description: "1e401 is refused as an invalid id."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e401,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-exponent-minus-401
+    description: "An exponent below -400 is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-401,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-exponent-400
+    description: "1e-400 (exponent within +-400, finite float64) is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-400,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: method-null-policy-mode
+    description: "Without inspection a null method is refused, as it is with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-number-policy-mode
+    description: "Without inspection a method that is a number is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-number-inspection
+    description: "With inspection on a method that is a number is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":5,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-true-policy-mode
+    description: "Without inspection a method that is the boolean true is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":true,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-true-inspection
+    description: "With inspection on a method that is the boolean true is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":true,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-false-policy-mode
+    description: "Without inspection a method that is the boolean false is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":false,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-false-inspection
+    description: "With inspection on a method that is the boolean false is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":false,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-array-policy-mode
+    description: "Without inspection a method that is an array is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":[\"tools/call\"],\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-array-inspection
+    description: "With inspection on a method that is an array is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":[\"tools/call\"],\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-object-policy-mode
+    description: "Without inspection a method that is an object is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{},\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-object-inspection
+    description: "With inspection on a method that is an object is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{},\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-empty-string-policy-mode
+    description: "Without inspection a method that is an empty string is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-empty-string-inspection
+    description: "With inspection on a method that is an empty string is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-null-ambiguous-first-policy-mode
+    description: "Duplicate method keys, null first: refused as ambiguous, not read as the string (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: method-null-ambiguous-last-policy-mode
+    description: "Duplicate method keys, null last: refused as ambiguous (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"method\":null}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: method-null-ambiguous-last-inspection
+    description: "Duplicate method keys, null last, inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"method\":null}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: method-null-batch-element-policy-mode
+    description: "A batch is refused whole even when an element has a null method (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":null}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: method-null-whitespace-padded-policy-mode
+    description: "Whitespace around a body with a null method does not hide it (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: " \n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null}\t"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-null-inspection
+    description: "With inspection on, a null method is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: inspection-empty-object
+    description: "With inspection on, an object with no method, result or error is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: inspection-top-level-string
+    description: "With inspection on, a non-object body is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "\"rm\""}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: inspection-client-response-allowed
+    description: "With inspection on, a client response (result, no method) is let through."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"}
+    expect: {decision: allow}
+  - id: inspection-nbsp
+    description: "With inspection on, NBSP framing is refused as well."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: inspection-trailing-data
+    description: "With inspection on, trailing data is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: inspection-bad-tool-call
+    description: "With inspection on, unreadable tools/call params are refused."
+    policy: {}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":5}}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}
+  - id: method-null-escaped-key-policy-mode
+    description: "A null method written with an escaped key (\\u006d) is still the method key and is refused (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"\\u006dethod\":null}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-null-escaped-key-inspection
+    description: "A null method written with an escaped key (\\u006d) is still the method key and is refused with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"\\u006dethod\":null}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-trailing-space-policy-mode
+    description: "A method that ends with a space is refused without inspection (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call \",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-trailing-space-inspection
+    description: "A method that ends with a space is refused with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call \",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-leading-tab-policy-mode
+    description: "A method that starts with a tab is refused without inspection (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\\tping\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-leading-tab-inspection
+    description: "A method that starts with a tab is refused with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\\tping\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-embedded-nul-policy-mode
+    description: "A method that contains a NUL character is refused without inspection (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/\\u0000call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-embedded-nul-inspection
+    description: "A method that contains a NUL character is refused with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/\\u0000call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-whitespace-only-policy-mode
+    description: "A method that is only whitespace is refused without inspection (#70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"   \",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: method-whitespace-only-inspection
+    description: "A method that is only whitespace is refused with inspection on (#70)."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"   \",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-null-response
+    description: "A client response with a null id is refused like a request with one."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-null-escaped-key
+    description: "An id key written with an escaped letter (\\u0069d) is still the id."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"\\u0069d\":null,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-true
+    description: "A boolean id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-object
+    description: "An object id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-array
+    description: "An array id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":[1],\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-overflow-response
+    description: "An id that overflows float64 on a client response is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-string-long
+    description: "A string id is never length-limited."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-negative-fraction
+    description: "A negative fractional id is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":-1.5,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: client-response-result
+    description: "A client response with a result and no method is let through."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"roots\":[]}}"}
+    expect: {decision: allow}
+  - id: client-response-error
+    description: "A client response with an error and no method is let through."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"error\":{\"code\":-32601,\"message\":\"no\"}}"}
+    expect: {decision: allow}
+  - id: client-response-string-id
+    description: "A client response may carry a string id."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"result\":{}}"}
+    expect: {decision: allow}
+  - id: jsonrpc-wrong-type-response
+    description: "A client response whose jsonrpc is not a string is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":5,\"id\":1,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-absent-notification
+    description: "A notification (no id) is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"}
+    expect: {decision: allow}
+  - id: body-bare-word
+    description: "A body that is not JSON and does not start with a brace is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "foo"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-null
+    description: "A truncated null is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "nul"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-true
+    description: "A truncated true is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "tru"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-vertical-tab-before-object
+    description: "A leading vertical tab in front of an object is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\u000b{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-number
+    description: "A bare number is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "1"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-string
+    description: "A bare string is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\"x\""}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-true
+    description: "A bare true is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "true"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}

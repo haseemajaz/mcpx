@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // RawResponse is a JSON-RPC response whose id is kept as the exact bytes
@@ -122,6 +125,23 @@ func CheckExactKeys(data []byte, names ...string) error {
 	return nil
 }
 
+// FoldKey maps a key to a canonical form shared by every key that
+// strings.EqualFold treats as equal to it: each rune becomes the smallest
+// rune of its simple-folding orbit. Go's decoder matches JSON keys to struct
+// fields this way, so keys with the same FoldKey can be read as one field by
+// a backend even though a policy looks them up by exact name.
+func FoldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		return m
+	}, s)
+}
+
 // Request represents a JSON-RPC 2.0 request used by MCP.
 type Request struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -197,6 +217,25 @@ const (
 	MethodPromptList   = "prompts/list"
 )
 
+// ValidMethod reports whether m is a method name a gateway can judge exactly
+// as a backend would: non-empty, no leading or trailing whitespace, and no
+// control characters (U+0000 to U+001F, U+007F). A backend that trims the
+// method or stops at a NUL would otherwise run a method the policy never saw
+// under that name (#70).
+func ValidMethod(m string) bool {
+	if m == "" {
+		return false
+	}
+	for _, r := range m {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	first, _ := utf8.DecodeRuneInString(m)
+	last, _ := utf8.DecodeLastRuneInString(m)
+	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
+}
+
 func ParseRequest(data []byte) (*Request, error) {
 	var req Request
 	if err := json.Unmarshal(data, &req); err != nil {
@@ -227,8 +266,17 @@ func ParseToolCall(req *Request) (*ToolCallParams, error) {
 		return nil, nil
 	}
 	var params ToolCallParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
+	// UseNumber keeps numbers as their exact text. Decoding into float64 turns
+	// 9007199254740993 into 9007199254740992 and lets policy rules alias
+	// integers above 2^53 (#69).
+	dec := json.NewDecoder(bytes.NewReader(req.Params))
+	dec.UseNumber()
+	if err := dec.Decode(&params); err != nil {
 		return nil, err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing data after tool call params")
 	}
 	return &params, nil
 }

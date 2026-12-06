@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 )
@@ -39,6 +40,9 @@ type Options struct {
 	Baseline string
 	// UpdateBaseline re-pins changed tools to their current definition.
 	UpdateBaseline bool
+	// Limits caps what a server may send back (tool count, reply sizes).
+	// The zero value means config.DefaultLimits().
+	Limits config.Limits
 	// Version is reported to servers as the client version.
 	Version string
 	// Progress, if set, is called as each server finishes.
@@ -75,6 +79,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 45 * time.Second
 	}
+	if opts.Limits == (config.Limits{}) {
+		opts.Limits = config.DefaultLimits()
+	}
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 4
 	}
@@ -96,7 +103,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				// Cancelled while queued: don't start another server.
 				r.Error = err.Error()
 			} else {
-				inv, err := Fetch(ctx, s, opts.Timeout, opts.Version)
+				inv, err := FetchWithLimits(ctx, s, opts.Timeout, opts.Version, opts.Limits)
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools
@@ -154,17 +161,17 @@ func Analyze(results []ServerResult) []Finding {
 			texts[r.Name][name] = stripInvisible(t.Description)
 		}
 		for i := range found {
-			found[i].Source = r.Source
+			found[i].Source, found[i].Line = r.Source, r.Line
 		}
 		out = append(out, found...)
 	}
 	cross := AnalyzeCrossServer(tools, texts)
-	src := map[string]string{}
+	src := map[string]ServerResult{}
 	for _, r := range results {
-		src[r.Name] = r.Source
+		src[r.Name] = r
 	}
 	for i := range cross {
-		cross[i].Source = src[cross[i].Server]
+		cross[i].Source, cross[i].Line = src[cross[i].Server].Source, src[cross[i].Server].Line
 	}
 	out = append(out, cross...)
 	sortFindings(out)
@@ -227,7 +234,7 @@ type baselineServer struct {
 // tools become findings and keep their original pin unless update is set.
 func applyBaseline(path string, results []ServerResult, update bool) (created bool, findings []Finding, err error) {
 	bl := baselineFile{Version: 1, Servers: map[string]baselineServer{}}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied baseline path
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		created = true
@@ -272,7 +279,7 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 				}
 				f := newFinding(rule("tool-changed"), r.Name, name, "definition", msg,
 					"was sha256:"+old[:12]+"…, now sha256:"+h[:12]+"…")
-				f.Source = r.Source
+				f.Source, f.Line = r.Source, r.Line
 				findings = append(findings, f)
 			}
 		}
